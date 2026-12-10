@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/domainry/domainry-orm v0.1.37
-	github.com/domainry/praxis-identity v0.0.0-20261209150629-937f811d7882
+	github.com/domainry/praxis-identity v0.2.0
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/jackc/pgx/v5 v5.10.0
 	modernc.org/sqlite v1.57.0
