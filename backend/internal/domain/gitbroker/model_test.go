@@ -1,8 +1,10 @@
 package gitbroker
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRepositoryTargetRequiresExactRuntimeWorkspaceAndBinding(t *testing.T) {
@@ -34,6 +36,36 @@ func TestRepositoryTargetRequiresExactRuntimeWorkspaceAndBinding(t *testing.T) {
 		if target.Matches(changed) {
 			t.Fatalf("accepted mismatched %s", name)
 		}
+	}
+}
+
+func TestRepositoryAccessEventStoresOnlyDigestedResourceIdentity(t *testing.T) {
+	request := RepositoryRequest{
+		Principal: RuntimePrincipal{
+			TenantID: "tenant-a", UserID: "user-a", RuntimeID: "runtime-a", AuthorizationRevision: "revision-sensitive",
+		},
+		WorkspaceID: "workspace-sensitive", RepositoryBindingID: "repository-sensitive",
+		BindingRevision: "binding-sensitive", Operation: OperationFetch,
+	}
+	event, err := NewRepositoryAccessEvent(
+		request, RepositoryCapabilityUsed, RepositoryAccessAllowed, RepositoryAccessAuthorized,
+		time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC),
+	)
+	if err != nil || event.Validate() != nil {
+		t.Fatalf("event=%#v err=%v", event, err)
+	}
+	formatted := fmt.Sprintf("%#v", event)
+	for _, sensitive := range []string{
+		request.Principal.AuthorizationRevision, request.WorkspaceID, request.RepositoryBindingID, request.BindingRevision,
+	} {
+		if strings.Contains(formatted, sensitive) || strings.Contains(event.WorkspaceDigest, sensitive) ||
+			strings.Contains(event.RepositoryBindingDigest, sensitive) {
+			t.Fatalf("repository access event leaked %q", sensitive)
+		}
+	}
+	event.Outcome = RepositoryAccessDenied
+	if event.Validate() == nil {
+		t.Fatal("capability-used event accepted a denied outcome")
 	}
 }
 

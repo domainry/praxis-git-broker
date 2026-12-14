@@ -10,7 +10,7 @@ import (
 	"time"
 
 	domain "github.com/domainry/praxis-git-broker/internal/domain/gitbroker"
-	"github.com/domainry/praxis-identity/serviceidentity"
+	"github.com/domainry/praxis-identity-sdk/serviceidentity"
 )
 
 const secretUsePath = "/api/secret-service/v1/use"

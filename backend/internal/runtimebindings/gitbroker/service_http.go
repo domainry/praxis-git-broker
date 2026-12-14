@@ -14,7 +14,15 @@ import (
 	"time"
 )
 
-var errServiceHTTP = errors.New("service endpoint unavailable")
+var (
+	errServiceHTTP       = errors.New("service endpoint unavailable")
+	serviceCGNATPrefix   = netip.MustParsePrefix("100.64.0.0/10")
+	serviceNAT64Prefix   = netip.MustParsePrefix("64:ff9b::/96")
+	serviceLocalNAT64    = netip.MustParsePrefix("64:ff9b:1::/48")
+	serviceAzureFabric   = netip.MustParseAddr("168.63.129.16")
+	serviceAWSMetadataV6 = netip.MustParseAddr("fd00:ec2::254")
+	serviceGCPMetadataV6 = netip.MustParseAddr("fd20:ce::254")
+)
 
 type serviceHTTPConfig struct {
 	Endpoint        string
@@ -125,7 +133,9 @@ func serviceEndpoint(config serviceHTTPConfig) (*url.URL, string, string, error)
 func allowedServiceAddress(address netip.Addr, development, developmentHost bool) bool {
 	address = address.Unmap()
 	if !address.IsValid() || address.IsUnspecified() || address.IsMulticast() || address.IsLinkLocalUnicast() ||
-		address.IsLinkLocalMulticast() || netip.MustParsePrefix("100.64.0.0/10").Contains(address) || address == netip.MustParseAddr("fd00:ec2::254") {
+		address.IsLinkLocalMulticast() || serviceCGNATPrefix.Contains(address) || serviceNAT64Prefix.Contains(address) ||
+		serviceLocalNAT64.Contains(address) || address == serviceAzureFabric ||
+		address == serviceAWSMetadataV6 || address == serviceGCPMetadataV6 {
 		return false
 	}
 	if development {

@@ -30,12 +30,19 @@ type Config struct {
 }
 
 func ConfigFromEnvironment() (Config, error) {
-	config := Config{
-		Driver: strings.ToLower(environment("DATABASE_DRIVER", "sqlite")), DSN: strings.TrimSpace(os.Getenv("DATABASE_DSN")),
-		Schema: strings.TrimSpace(os.Getenv("DATABASE_SCHEMA")), SQLitePath: environment("APP_DB_PATH", "data/praxis-git-broker.db"),
+	if strings.ToLower(environment("DATABASE_DRIVER", "postgres")) != "postgres" {
+		return Config{}, errors.New("DATABASE_DRIVER must be postgres")
 	}
-	if err := config.Validate(); err != nil {
-		return Config{}, err
+	if strings.TrimSpace(os.Getenv("APP_DB_PATH")) != "" {
+		return Config{}, errors.New("APP_DB_PATH is unsupported; configure DATABASE_DSN")
+	}
+	config := Config{
+		Driver: "postgres",
+		DSN:    strings.TrimSpace(os.Getenv("DATABASE_DSN")),
+		Schema: environment("DATABASE_SCHEMA", "public"),
+	}
+	if config.DSN == "" {
+		return Config{}, errors.New("DATABASE_DSN is required for PostgreSQL")
 	}
 	return config, nil
 }

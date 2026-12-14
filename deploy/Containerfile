@@ -1,13 +1,16 @@
-FROM golang:1.27-alpine AS build
+FROM golang:1.27.5-alpine AS build
 WORKDIR /src
-COPY go.mod go.sum ./
+COPY backend/go.mod backend/go.sum ./
 RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/praxis-git-broker .
+COPY backend/cmd ./cmd
+COPY backend/internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/praxis-git-broker ./cmd/runtime
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/praxis-git-broker /praxis-git-broker
+ENV DATABASE_DRIVER=postgres
 USER nonroot:nonroot
 EXPOSE 31950
 ENTRYPOINT ["/praxis-git-broker"]
+HEALTHCHECK --interval=10s --timeout=2s --retries=6 CMD ["/praxis-git-broker", "--healthcheck", "http://127.0.0.1:31950/ready"]
 

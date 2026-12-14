@@ -2,7 +2,6 @@ package gitbroker
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/url"
@@ -69,6 +68,39 @@ func (value GitOperation) Validate() error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+type ProtocolMethod string
+
+const (
+	ProtocolMethodGet  ProtocolMethod = "GET"
+	ProtocolMethodPost ProtocolMethod = "POST"
+)
+
+func (value ProtocolMethod) Validate() error {
+	if value != ProtocolMethodGet && value != ProtocolMethodPost {
+		return ErrInvalid
+	}
+	return nil
+}
+
+type GitService string
+
+const (
+	GitServiceUploadPack  GitService = "git-upload-pack"
+	GitServiceReceivePack GitService = "git-receive-pack"
+)
+
+func (value GitService) Validate() error {
+	if value != GitServiceUploadPack && value != GitServiceReceivePack {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (value GitService) Supports(operation GitOperation) bool {
+	return value.Validate() == nil && operation.Validate() == nil &&
+		(operation == OperationFetch && value == GitServiceUploadPack || operation == OperationPush && value == GitServiceReceivePack)
 }
 
 type RepositoryRequest struct {
@@ -201,10 +233,6 @@ func (value *Credential) Clear() {
 		value.value[index] = 0
 	}
 	value.value = nil
-}
-
-func (value Credential) Equal(other Credential) bool {
-	return len(value.value) == len(other.value) && subtle.ConstantTimeCompare(value.value, other.value) == 1
 }
 
 func (Credential) String() string   { return "[git-credential]" }

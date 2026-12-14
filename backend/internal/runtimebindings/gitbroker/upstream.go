@@ -18,7 +18,15 @@ import (
 	handlers "github.com/domainry/praxis-git-broker/internal/handlers/gitbroker"
 )
 
-var errUpstream = errors.New("Git upstream unavailable")
+var (
+	errUpstream        = errors.New("Git upstream unavailable")
+	upstreamCGNAT      = netip.MustParsePrefix("100.64.0.0/10")
+	upstreamNAT64      = netip.MustParsePrefix("64:ff9b::/96")
+	upstreamLocalNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
+	upstreamAzure      = netip.MustParseAddr("168.63.129.16")
+	upstreamAWSMetaV6  = netip.MustParseAddr("fd00:ec2::254")
+	upstreamGCPMetaV6  = netip.MustParseAddr("fd20:ce::254")
+)
 
 type UpstreamConfig struct {
 	AllowedPrivateHosts  []string
@@ -49,14 +57,15 @@ func (upstream *Upstream) RoundTrip(
 	ctx context.Context,
 	target domain.RepositoryTarget,
 	credential domain.Credential,
-	input handlers.UpstreamRequest,
-) (handlers.UpstreamResponse, error) {
-	if upstream == nil || ctx == nil || target.Validate() != nil || input.Body == nil {
-		return handlers.UpstreamResponse{}, errUpstream
+	input handlers.ProxyUpstreamRequest,
+) (handlers.ProxyUpstreamResponse, error) {
+	if upstream == nil || ctx == nil || target.Validate() != nil || input.Method.Validate() != nil ||
+		input.Service.Validate() != nil || input.ReadBody == nil {
+		return handlers.ProxyUpstreamResponse{}, errUpstream
 	}
 	origin, err := url.Parse(target.UpstreamOrigin)
 	if err != nil {
-		return handlers.UpstreamResponse{}, errUpstream
+		return handlers.ProxyUpstreamResponse{}, errUpstream
 	}
 	host := strings.ToLower(strings.TrimSuffix(origin.Hostname(), "."))
 	port := origin.Port()
@@ -65,18 +74,18 @@ func (upstream *Upstream) RoundTrip(
 	}
 	portNumber, err := strconv.ParseUint(port, 10, 16)
 	if err != nil || portNumber == 0 {
-		return handlers.UpstreamResponse{}, errUpstream
+		return handlers.ProxyUpstreamResponse{}, errUpstream
 	}
 	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil || len(addresses) == 0 {
-		return handlers.UpstreamResponse{}, errUpstream
+		return handlers.ProxyUpstreamResponse{}, errUpstream
 	}
 	_, privateAllowed := upstream.privateHosts[host]
 	pinned := make([]netip.Addr, 0, len(addresses))
 	for _, address := range addresses {
 		address = address.Unmap()
 		if !allowedUpstreamAddress(address, privateAllowed) {
-			return handlers.UpstreamResponse{}, errUpstream
+			return handlers.ProxyUpstreamResponse{}, errUpstream
 		}
 		pinned = append(pinned, address)
 	}
@@ -105,22 +114,22 @@ func (upstream *Upstream) RoundTrip(
 	}
 	defer transport.CloseIdleConnections()
 	path := "/" + strings.Trim(target.RepositoryPath, "/")
-	if input.Method == http.MethodGet {
+	if input.Method == domain.ProtocolMethodGet {
 		origin.Path = path + "/info/refs"
-		origin.RawQuery = "service=" + url.QueryEscape(input.Service)
+		origin.RawQuery = "service=" + url.QueryEscape(string(input.Service))
 	} else {
-		origin.Path = path + "/" + input.Service
+		origin.Path = path + "/" + string(input.Service)
 		origin.RawQuery = ""
 	}
-	request, err := http.NewRequestWithContext(ctx, input.Method, origin.String(), input.Body)
+	request, err := http.NewRequestWithContext(ctx, string(input.Method), origin.String(), bodyReader(input.ReadBody))
 	if err != nil {
-		return handlers.UpstreamResponse{}, errUpstream
+		return handlers.ProxyUpstreamResponse{}, errUpstream
 	}
 	copyGitHeaders(request.Header, input.RequestHeader)
 	if target.Provider != domain.ProviderPublic {
 		secret := credential.Bytes()
 		if len(secret) == 0 {
-			return handlers.UpstreamResponse{}, errUpstream
+			return handlers.ProxyUpstreamResponse{}, errUpstream
 		}
 		username := providerUsername(target.Provider)
 		plain := make([]byte, 0, len(username)+1+len(secret))
@@ -142,19 +151,27 @@ func (upstream *Upstream) RoundTrip(
 		if response != nil {
 			_ = response.Body.Close()
 		}
-		return handlers.UpstreamResponse{}, errUpstream
+		return handlers.ProxyUpstreamResponse{}, errUpstream
 	}
-	return handlers.UpstreamResponse{
+	limited := &limitedReadCloser{reader: io.LimitReader(response.Body, upstream.maximumBytes+1), closer: response.Body}
+	return handlers.ProxyUpstreamResponse{
 		StatusCode: response.StatusCode,
 		Header:     safeGitResponseHeaders(response.Header),
-		Body:       &limitedReadCloser{reader: io.LimitReader(response.Body, upstream.maximumBytes+1), closer: response.Body},
+		ReadBody:   limited.Read,
+		CloseBody:  limited.Close,
 	}, nil
 }
+
+type bodyReader func([]byte) (int, error)
+
+func (read bodyReader) Read(buffer []byte) (int, error) { return read(buffer) }
 
 func allowedUpstreamAddress(address netip.Addr, privateAllowed bool) bool {
 	address = address.Unmap()
 	if !address.IsValid() || address.IsUnspecified() || address.IsLoopback() || address.IsMulticast() || address.IsLinkLocalUnicast() ||
-		address.IsLinkLocalMulticast() || netip.MustParsePrefix("100.64.0.0/10").Contains(address) || address == netip.MustParseAddr("fd00:ec2::254") {
+		address.IsLinkLocalMulticast() || upstreamCGNAT.Contains(address) || upstreamNAT64.Contains(address) ||
+		upstreamLocalNAT64.Contains(address) || address == upstreamAzure ||
+		address == upstreamAWSMetaV6 || address == upstreamGCPMetaV6 {
 		return false
 	}
 	return !address.IsPrivate() || privateAllowed
