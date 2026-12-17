@@ -14,6 +14,7 @@ import (
 	domain "github.com/domainry/praxis-git-broker/internal/domain/gitbroker"
 	handlers "github.com/domainry/praxis-git-broker/internal/handlers/gitbroker"
 	"github.com/domainry/praxis-git-broker/internal/httpapi"
+	"github.com/domainry/praxis-git-broker/internal/observability"
 	gitbrokerhttp "github.com/domainry/praxis-git-broker/internal/httpapi/gitbroker"
 	bindings "github.com/domainry/praxis-git-broker/internal/runtimebindings/gitbroker"
 	"github.com/domainry/praxis-identity-sdk/runtimeidentity"
@@ -88,7 +89,7 @@ func Run(options Options) error {
 		return err
 	}
 	server := &http.Server{
-		Addr: net.JoinHostPort(options.BindHost, servicePort), Handler: router,
+		Addr: net.JoinHostPort(options.BindHost, servicePort), Handler: observability.WrapHTTP("praxis-git-broker", router),
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 	}
 	shutdownContext, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
