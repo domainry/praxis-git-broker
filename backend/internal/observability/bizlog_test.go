@@ -45,3 +45,30 @@ func TestLogBizEventInjectsTraceContextAndDropsSecrets(t *testing.T) {
 		t.Fatalf("missing required business log fields: %+v", parsed)
 	}
 }
+
+func TestLogBizEventEnforcesASCIIOnlyLogs(t *testing.T) {
+	var buf bytes.Buffer
+	logger := NewBizLogger(&buf)
+
+	LogBizEvent(context.Background(), logger, slog.LevelError, "praxis-console", "console.workflow.start_failed", map[string]any{
+		"error_code": "申请必须进入人工审批节点",
+		"stage":      "engine_start 失败",
+	})
+
+	raw := buf.String()
+	for _, r := range raw {
+		if r > 127 {
+			t.Fatalf("non-ASCII rune %q leaked into business log: %s", r, raw)
+		}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &parsed); err != nil {
+		t.Fatalf("invalid JSON business log: %v\nraw=%s", err, raw)
+	}
+	if parsed["error_code"] != "localized_error" {
+		t.Fatalf("expected localized_error, got %v", parsed["error_code"])
+	}
+	if parsed["stage"] != "engine_start" {
+		t.Fatalf("expected ASCII-stripped stage engine_start, got %v", parsed["stage"])
+	}
+}
