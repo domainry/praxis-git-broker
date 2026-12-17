@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -202,6 +203,38 @@ func skipTracePath(p string) bool {
 	}
 }
 
+func skipAccessBizLogPath(p string) bool {
+	if skipTracePath(p) {
+		return true
+	}
+	return p == "/v1/nodes/heartbeat" || strings.HasPrefix(p, "/praxis/modules/")
+}
+
+var (
+	uuidSegRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	hexIDRe   = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
+	numIDRe   = regexp.MustCompile(`^[0-9]{4,}$`)
+)
+
+func normalizeRouteTemplate(rawPath string) string {
+	if rawPath == "" || rawPath == "/" {
+		return "/"
+	}
+	parts := strings.Split(rawPath, "/")
+	for i, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		if uuidSegRe.MatchString(seg) || hexIDRe.MatchString(seg) || numIDRe.MatchString(seg) ||
+			strings.HasPrefix(seg, "rt_") || strings.HasPrefix(seg, "runtime_") ||
+			strings.HasPrefix(seg, "cmd_") || strings.HasPrefix(seg, "usr_") ||
+			strings.HasPrefix(seg, "tnt_") || strings.HasPrefix(seg, "node_") {
+			parts[i] = ":id"
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
 type statusCaptureWriter struct {
 	http.ResponseWriter
 	status int
@@ -263,6 +296,41 @@ func WrapHTTPWithTracer(tracer *HTTPTracer, next http.Handler) http.Handler {
 		cw := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
 		started := time.Now().UTC()
 		next.ServeHTTP(cw, req)
+		durMs := time.Since(started).Milliseconds()
+		routeTemplate := normalizeRouteTemplate(r.URL.Path)
+
+		if !skipAccessBizLogPath(r.URL.Path) {
+			svcName := "praxis-service"
+			if tracer != nil && tracer.serviceName != "" {
+				svcName = tracer.serviceName
+			}
+			event := "http.request.completed"
+			outcome := "ok"
+			lvl := slog.LevelInfo
+			errCode := ""
+			if cw.status >= 400 {
+				event = "http.request.failed"
+				outcome = "failed"
+				errCode = "http_" + strconv.Itoa(cw.status)
+				lvl = slog.LevelWarn
+				if cw.status >= 500 {
+					lvl = slog.LevelError
+				}
+			}
+			fields := map[string]any{
+				"operation":   r.Method + " " + routeTemplate,
+				"outcome":     outcome,
+				"method":      r.Method,
+				"path":        routeTemplate,
+				"http_status": cw.status,
+				"request_id":  strings.TrimSpace(r.Header.Get("X-Request-ID")),
+				"duration_ms": durMs,
+			}
+			if errCode != "" {
+				fields["error_code"] = errCode
+			}
+			LogBizEvent(req.Context(), nil, lvl, svcName, event, fields)
+		}
 
 		if tracer != nil && tracer.endpoint != "" {
 			tenantID := strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
@@ -273,11 +341,11 @@ func WrapHTTPWithTracer(tracer *HTTPTracer, next http.Handler) http.Handler {
 				TraceID:      traceID,
 				SpanID:       spanID,
 				ParentSpanID: parentSpanID,
-				Name:         r.Method + " " + r.URL.Path,
+				Name:         r.Method + " " + routeTemplate,
 				StartTime:    started,
 				EndTime:      time.Now().UTC(),
 				Method:       r.Method,
-				Path:         r.URL.Path,
+				Path:         routeTemplate,
 				StatusCode:   cw.status,
 				TenantID:     tenantID,
 			}
