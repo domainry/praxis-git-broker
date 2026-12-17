@@ -113,7 +113,15 @@ func (upstream *Upstream) RoundTrip(
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host},
 	}
 	defer transport.CloseIdleConnections()
+	return upstream.exchange(ctx, transport, origin, target, credential, input)
+}
+
+func (upstream *Upstream) exchange(ctx context.Context, transport http.RoundTripper, origin *url.URL, target domain.RepositoryTarget, credential domain.Credential, input handlers.ProxyUpstreamRequest) (handlers.ProxyUpstreamResponse, error) {
 	path := "/" + strings.Trim(target.RepositoryPath, "/")
+	// Provider APIs return a namespace and project name, not a clone URL.
+	if target.Provider != domain.ProviderPublic && !strings.HasSuffix(path, ".git") {
+		path += ".git"
+	}
 	if input.Method == domain.ProtocolMethodGet {
 		origin.Path = path + "/info/refs"
 		origin.RawQuery = "service=" + url.QueryEscape(string(input.Service))
@@ -121,7 +129,11 @@ func (upstream *Upstream) RoundTrip(
 		origin.Path = path + "/" + string(input.Service)
 		origin.RawQuery = ""
 	}
-	request, err := http.NewRequestWithContext(ctx, string(input.Method), origin.String(), bodyReader(input.ReadBody))
+	var requestBody io.Reader
+	if input.Method != domain.ProtocolMethodGet {
+		requestBody = bodyReader(input.ReadBody)
+	}
+	request, err := http.NewRequestWithContext(ctx, string(input.Method), origin.String(), requestBody)
 	if err != nil {
 		return handlers.ProxyUpstreamResponse{}, errUpstream
 	}

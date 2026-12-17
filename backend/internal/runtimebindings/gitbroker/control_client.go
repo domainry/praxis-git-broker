@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 	"time"
 
 	domain "github.com/domainry/praxis-git-broker/internal/domain/gitbroker"
@@ -101,8 +102,7 @@ func (client *ControlClient) Resolve(ctx context.Context, input domain.Repositor
 		return domain.RepositoryTarget{}, domain.ErrForbidden
 	}
 	defer clear(content)
-	mediaType, parameters, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if mediaErr != nil || mediaType != "application/json" || len(parameters) != 0 || duplicateJSONNames(content) != nil {
+	if !validControlJSON(response.Header) || duplicateJSONNames(content) != nil {
 		return domain.RepositoryTarget{}, domain.ErrForbidden
 	}
 	var result controlRepositoryResponse
@@ -122,4 +122,14 @@ func (client *ControlClient) Resolve(ctx context.Context, input domain.Repositor
 		return domain.RepositoryTarget{}, domain.ErrForbidden
 	}
 	return target, nil
+}
+
+func validControlJSON(header http.Header) bool {
+	values := header.Values("Content-Type")
+	if len(values) != 1 {
+		return false
+	}
+	mediaType, parameters, err := mime.ParseMediaType(values[0])
+	return err == nil && mediaType == "application/json" &&
+		(len(parameters) == 0 || len(parameters) == 1 && strings.EqualFold(parameters["charset"], "utf-8"))
 }
