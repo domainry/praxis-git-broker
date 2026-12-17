@@ -2,9 +2,11 @@ package gitbroker
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	domain "github.com/domainry/praxis-git-broker/internal/domain/gitbroker"
+	"github.com/domainry/praxis-git-broker/internal/observability"
 )
 
 type ProxyCapabilities interface {
@@ -72,11 +74,27 @@ func Proxy(
 	if err := capabilities.RecordRepositoryAccess(ctx, event); err != nil {
 		return ProxyUpstreamResponse{}, domain.ErrRepositoryUnavailable
 	}
+	started := time.Now()
 	response, err := capabilities.RoundTrip(ctx, target, credential, input.Upstream)
 	if err != nil || response.StatusCode < 200 || response.StatusCode > 599 || response.ReadBody == nil || response.CloseBody == nil {
 		if response.CloseBody != nil {
 			_ = response.CloseBody()
 		}
+		errCode := "invalid_upstream_response"
+		if err != nil {
+			errCode = err.Error()
+		}
+		observability.LogBizEvent(ctx, nil, slog.LevelError, "praxis-git-broker", "git.proxy.upstream_failed", map[string]any{
+			"tenant_id":             input.Repository.Principal.TenantID,
+			"repository_binding_id": input.Repository.RepositoryBindingID,
+			"operation":             string(input.Repository.Operation),
+			"provider":              string(target.Provider),
+			"http_status":           response.StatusCode,
+			"stage":                 "upstream_roundtrip",
+			"error_code":            errCode,
+			"duration_ms":           time.Since(started).Milliseconds(),
+			"retryable":             true,
+		})
 		return ProxyUpstreamResponse{}, domain.ErrRepositoryUnavailable
 	}
 	return response, nil
@@ -88,6 +106,13 @@ func recordRepositoryRejection(
 	request domain.RepositoryRequest,
 	reason domain.RepositoryAccessReason,
 ) {
+	observability.LogBizEvent(ctx, nil, slog.LevelWarn, "praxis-git-broker", "git.proxy.rejected", map[string]any{
+		"tenant_id":             request.Principal.TenantID,
+		"repository_binding_id": request.RepositoryBindingID,
+		"operation":             string(request.Operation),
+		"reason":                string(reason),
+		"stage":                 "authorize",
+	})
 	event, err := domain.NewRepositoryAccessEvent(
 		request, domain.RepositoryAccessRejected, domain.RepositoryAccessDenied, reason, capabilities.Now(),
 	)

@@ -1,0 +1,47 @@
+package observability
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
+	"testing"
+)
+
+func TestLogBizEventInjectsTraceContextAndDropsSecrets(t *testing.T) {
+	var buf bytes.Buffer
+	logger := NewBizLogger(&buf)
+
+	ctx := context.WithValue(context.Background(), httpSpanContextKey{}, HTTPTraceContext{
+		TraceID: "4bf92f3577b34da6a3ce929d0e0e4736",
+		SpanID:  "00f067aa0ba902b7",
+	})
+	LogBizEvent(ctx, logger, slog.LevelError, "praxis-control", "runtime.start.failed", map[string]any{
+		"tenant_id":   "tenant_01",
+		"runtime_id":  "runtime_01",
+		"node_id":     "node_03",
+		"stage":       "container_create",
+		"error_code":  "IMAGE_PULL_TIMEOUT",
+		"duration_ms": 30012,
+		"attempt":     2,
+		"retryable":   true,
+		"password":    "MUST_NOT_APPEAR",
+		"api_key":     "sk-secret-999",
+		"prompt":      "USER_PROMPT_SECRET",
+	})
+
+	raw := buf.String()
+	for _, secret := range []string{"MUST_NOT_APPEAR", "sk-secret-999", "USER_PROMPT_SECRET"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("forbidden secret leaked into business log: %s", secret)
+		}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &parsed); err != nil {
+		t.Fatalf("invalid JSON business log: %v\nraw=%s", err, raw)
+	}
+	if parsed["service"] != "praxis-control" || parsed["event"] != "runtime.start.failed" || parsed["trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" || parsed["runtime_id"] != "runtime_01" {
+		t.Fatalf("missing required business log fields: %+v", parsed)
+	}
+}
