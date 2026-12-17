@@ -51,8 +51,8 @@ func TestLogBizEventEnforcesASCIIOnlyLogs(t *testing.T) {
 	logger := NewBizLogger(&buf)
 
 	LogBizEvent(context.Background(), logger, slog.LevelError, "praxis-console", "console.workflow.start_failed", map[string]any{
-		"error_code": "申请必须进入人工审批节点",
-		"stage":      "engine_start 失败",
+		"error_code": "\u4e2d\u6587\u9519\u8bef",
+		"stage":      "engine_start \u5931\u8d25",
 	})
 
 	raw := buf.String()
