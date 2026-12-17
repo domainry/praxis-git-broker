@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -18,6 +19,10 @@ var (
 		"prompt": {}, "output": {}, "transcript": {}, "audio": {}, "code": {},
 		"source_code": {}, "dsn": {}, "api_key": {}, "private_key": {}, "signed_url": {},
 	}
+
+	secretSubstringPattern = regexp.MustCompile(
+		`(?i)(Bearer\s+[A-Za-z0-9._~+/=-]+|postgres(?:ql)?://[^\s"']+|Cookie:\s*[^\s"';]+|sk-[A-Za-z0-9_-]{8,}|X-Amz-Signature=[A-Za-z0-9]+|(?:password|passwd|secret|token|api_key)\s*[=:]\s*[^\s&"';]+)`,
+	)
 )
 
 func defaultBizLogger() *slog.Logger {
@@ -39,7 +44,7 @@ func isForbiddenLogKey(key string) bool {
 	if _, blocked := forbiddenLogKeys[lk]; blocked {
 		return true
 	}
-	for _, sub := range []string{"secret", "token", "password", "prompt", "transcript", "authorization"} {
+	for _, sub := range []string{"secret", "token", "password", "passwd", "prompt", "transcript", "authorization", "cookie", "credential", "private_key", "api_key"} {
 		if strings.Contains(lk, sub) {
 			return true
 		}
@@ -47,7 +52,15 @@ func isForbiddenLogKey(key string) bool {
 	return false
 }
 
+func redactSecretSubstrings(s string) string {
+	if s == "" {
+		return s
+	}
+	return secretSubstringPattern.ReplaceAllString(s, "[REDACTED]")
+}
+
 func sanitizeASCIIString(key, s string) string {
+	s = redactSecretSubstrings(s)
 	hasNonASCII := false
 	for _, r := range s {
 		if r > 126 || (r < 32 && r != '\t') {
@@ -89,6 +102,13 @@ func sanitizeASCIIString(key, s string) string {
 }
 
 func sanitizeLogValue(key string, val any) any {
+	return sanitizeLogValueDepth(key, val, 0)
+}
+
+func sanitizeLogValueDepth(key string, val any, depth int) any {
+	if depth > 6 {
+		return "[TRUNCATED]"
+	}
 	switch v := val.(type) {
 	case string:
 		return sanitizeASCIIString(key, v)
@@ -97,13 +117,35 @@ func sanitizeLogValue(key string, val any) any {
 			return ""
 		}
 		return sanitizeASCIIString(key, v.Error())
+	case map[string]any:
+		clean := make(map[string]any, len(v))
+		for nk, nv := range v {
+			if isForbiddenLogKey(nk) {
+				continue
+			}
+			clean[nk] = sanitizeLogValueDepth(nk, nv, depth+1)
+		}
+		return clean
+	case []any:
+		clean := make([]any, 0, len(v))
+		for _, item := range v {
+			clean = append(clean, sanitizeLogValueDepth(key, item, depth+1))
+		}
+		return clean
+	case []string:
+		clean := make([]string, 0, len(v))
+		for _, item := range v {
+			clean = append(clean, sanitizeASCIIString(key, item))
+		}
+		return clean
 	default:
 		return val
 	}
 }
 
 // LogBizEvent emits a unified structured JSON business event correlated with trace_id/span_id.
-// Forbidden sensitive fields are dropped and non-ASCII/localized strings are normalized to English ASCII.
+// Forbidden sensitive fields are dropped recursively, secret substrings in strings/errors are redacted
+// before writing to stdout, and non-ASCII/localized strings are normalized to English ASCII.
 func LogBizEvent(ctx context.Context, logger *slog.Logger, level slog.Level, service, event string, fields map[string]any) {
 	if logger == nil {
 		logger = defaultBizLogger()

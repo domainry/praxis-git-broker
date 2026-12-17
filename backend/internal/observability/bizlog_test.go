@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -43,6 +44,30 @@ func TestLogBizEventInjectsTraceContextAndDropsSecrets(t *testing.T) {
 	}
 	if parsed["service"] != "praxis-control" || parsed["event"] != "runtime.start.failed" || parsed["trace_id"] != "4bf92f3577b34da6a3ce929d0e0e4736" || parsed["runtime_id"] != "runtime_01" {
 		t.Fatalf("missing required business log fields: %+v", parsed)
+	}
+}
+
+func TestLogBizEventRedactsNestedAndErrorSecretsBeforeStdout(t *testing.T) {
+	var buf bytes.Buffer
+	logger := NewBizLogger(&buf)
+
+	LogBizEvent(context.Background(), logger, slog.LevelError, "praxis-control", "db.connect.failed", map[string]any{
+		"error_code": errors.New("dial failed postgres://admin:supersecret@db:5432/praxis with Bearer eyJhbGciOiJIUzI1NiJ9"),
+		"nested": map[string]any{
+			"safe_key":   "ok",
+			"api_key":    "sk-nested-99999999",
+			"detail_msg": "upstream rejected sk-inline-88888888",
+		},
+	})
+
+	raw := buf.String()
+	for _, secret := range []string{"supersecret", "eyJhbGciOiJIUzI1NiJ9", "sk-nested-99999999", "sk-inline-88888888"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("source-side secret leaked into business log: %s\nraw=%s", secret, raw)
+		}
+	}
+	if !strings.Contains(raw, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] marker in sanitized log, got: %s", raw)
 	}
 }
 
