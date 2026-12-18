@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/domainry/praxis-git-broker/internal/observability"
 )
 
 type Dependencies struct {
@@ -84,6 +87,9 @@ func NewRouter(dependencies Dependencies) (http.Handler, error) {
 			errorsTotal.Load(),
 			float64(durationMicrosTotal.Load())/1e6,
 		)
+		var otlpBuf bytes.Buffer
+		observability.WriteOTLPMetrics(&otlpBuf, "praxis-git-broker")
+		_, _ = response.Write(otlpBuf.Bytes())
 	})
 
 	observedGitBroker := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
